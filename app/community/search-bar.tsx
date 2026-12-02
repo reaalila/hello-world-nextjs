@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import styles from "./community.module.css";
 
@@ -25,9 +25,11 @@ export default function SearchBar({
 
   const latestQuery = useRef(initialQuery);
 
-  // Always use the latest sorting option.
+  // Pending searches use the latest committed sorting option.
   const sortRef = useRef(sort);
-  sortRef.current = sort;
+  useLayoutEffect(() => {
+    sortRef.current = sort;
+  }, [sort]);
 
   // Clean up pending searches when unmounting.
   useEffect(() => {

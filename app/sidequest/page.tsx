@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Bricolage_Grotesque, DM_Sans } from "next/font/google";
 import { createClient } from "@/lib/supabase-server";
 import AccountMenu from "@/app/components/account-menu";
+import { candidatesEnabled } from "@/lib/itinerary/candidate-access";
 import SideQuestClient from "./sidequest-client";
 import styles from "./sidequest.module.css";
 
@@ -28,7 +29,7 @@ export default async function SideQuestPage() {
 
   // Signed-in users see the full AI generator.
   if (user) {
-    return <SideQuestClient />;
+    return <SideQuestClient useCandidates={candidatesEnabled()} />;
   }
 
   // Signed-out users see a simplified introduction.

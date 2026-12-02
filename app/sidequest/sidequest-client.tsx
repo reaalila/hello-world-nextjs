@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { Bricolage_Grotesque, DM_Sans } from "next/font/google";
 import AccountMenu from "@/app/components/account-menu";
+import type { CandidateDraft, CandidateResult } from "@/lib/itinerary/candidate-types";
 import styles from "./sidequest.module.css";
 
 const headingFont = Bricolage_Grotesque({
@@ -54,7 +55,14 @@ const promptIdeas = [
   },
 ];
 
-export default function SideQuestClient() {
+export default function SideQuestClient({ useCandidates }: { useCandidates: boolean }) {
+  const [candidateResult, setCandidateResult] = useState<CandidateResult | null>(null);
+  const [selected, setSelected] = useState<CandidateDraft | null>(null);
+  const [candidateEdits, setCandidateEdits] = useState<Record<string, { title: string; guide: string }>>({});
+  const edits = selected ? candidateEdits[selected.outputId] ?? selected : null;
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+
   const [request, setRequest] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -225,7 +233,7 @@ export default function SideQuestClient() {
   // --------------------------------------------
 
   async function generateSideQuest() {
-    if (loading || publishing) {
+    if (loading || publishing || saving) {
       return;
     }
 
@@ -243,6 +251,10 @@ export default function SideQuestClient() {
     setLoading(true);
     setError("");
     setResult(null);
+    setCandidateResult(null);
+    setSelected(null);
+    setCandidateEdits({});
+    setSaveError("");
     setPhoto(null);
     setPhotoLoading(false);
     setPhotoSaveError("");
@@ -253,7 +265,7 @@ export default function SideQuestClient() {
 
     try {
       const response = await fetch(
-        "/api/sidequest/generate",
+        useCandidates ? "/api/sidequest/candidates" : "/api/sidequest/generate",
         {
           method: "POST",
           headers: {
@@ -273,11 +285,19 @@ export default function SideQuestClient() {
         );
       }
 
-      const sidequest = data.sidequest as SideQuest;
-
       if (requestId.current !== currentRequestId) {
         return;
       }
+
+      if (useCandidates) {
+        const execution = data as CandidateResult;
+        setCandidateResult(execution);
+        const successes = execution.candidates.filter((candidate) => candidate.status === "succeeded");
+        if (successes.length === 1) selectCandidate(successes[0].draft);
+        return;
+      }
+
+      const sidequest = data.sidequest as SideQuest;
 
       // Display the itinerary immediately.
       setResult(sidequest);
@@ -299,6 +319,52 @@ export default function SideQuestClient() {
       if (requestId.current === currentRequestId) {
         setLoading(false);
       }
+    }
+  }
+
+  function selectCandidate(draft: CandidateDraft) {
+    setSelected(draft);
+    setSaveError("");
+  }
+
+  function updateCandidateEdits(field: "title" | "guide", value: string) {
+    if (!selected) return;
+    setCandidateEdits((previous) => ({
+      ...previous,
+      [selected.outputId]: {
+        ...(previous[selected.outputId] ?? { title: selected.title, guide: selected.guide }),
+        [field]: value,
+      },
+    }));
+  }
+
+  async function saveCandidate() {
+    if (!selected || !edits || saving || loading) return;
+
+    const currentRequestId = requestId.current;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const response = await fetch("/api/sidequest/candidates/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outputId: selected.outputId, title: edits.title, guide: edits.guide }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not save your SideQuest.");
+      if (requestId.current !== currentRequestId) return;
+
+      const saved = data.sidequest as SideQuest;
+      const savedPhoto = data.photo as PlacePhoto | null;
+      setResult(saved);
+      setPublished(data.published === true);
+      setPhoto(savedPhoto);
+    } catch (error) {
+      if (requestId.current === currentRequestId) {
+        setSaveError(error instanceof Error ? error.message : "Could not save your SideQuest.");
+      }
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -329,7 +395,7 @@ export default function SideQuestClient() {
           },
           body: JSON.stringify({
             sidequestId: result.id,
-            photo: photo ?? null,
+            ...(useCandidates ? {} : { photo: photo ?? null }),
           }),
         }
       );
@@ -501,6 +567,7 @@ export default function SideQuestClient() {
               disabled={
                 loading ||
                 publishing ||
+                saving ||
                 request.trim().length < 10
               }
             >
@@ -523,6 +590,101 @@ export default function SideQuestClient() {
             </p>
           )}
         </section>
+
+        {candidateResult && !result && (
+          <section className={styles.resultSection} aria-labelledby="candidate-heading">
+            <div className={styles.resultHeader}>
+              <h2 id="candidate-heading" className={styles.resultHeading}>
+                YOUR SIDEQUEST OPTIONS<span>.</span>
+              </h2>
+            </div>
+            <div className={styles.candidatePanel}>
+              {candidateResult.status === "failed" && (
+                <p role="alert" className={styles.errorMessage}>
+                  No itineraries were generated. Try again or adjust your request.
+                </p>
+              )}
+              {candidateResult.status === "partially_succeeded" && (
+                <p role="status" className={styles.errorMessage}>
+                  Some itineraries could not be generated. You can still select an available option.
+                </p>
+              )}
+              {candidateResult.candidates.map((candidate) => {
+                if (candidate.status === "failed") {
+                  return (
+                    <p key={candidate.slot} className={styles.errorMessage}>
+                      <strong>{candidate.style.name}</strong> · {candidate.error}
+                    </p>
+                  );
+                }
+                const isSelected = selected?.outputId === candidate.outputId;
+                return (
+                  <div key={candidate.outputId} className={styles.candidateOption}>
+                    <label className={styles.candidateChoice}>
+                      <input
+                        type="radio"
+                        name="sidequest-candidate"
+                        checked={isSelected}
+                        onChange={() => selectCandidate(candidate.draft)}
+                        disabled={saving}
+                      />
+                      <span>
+                        <span className={styles.guideLabel}>{candidate.style.name}</span>
+                        <strong className={styles.resultTitle}>{candidate.draft.title}</strong>
+                      </span>
+                    </label>
+                    {!isSelected && (
+                      <details>
+                        <summary>Preview itinerary</summary>
+                        <div className={styles.guideParagraph}>{candidate.draft.guide}</div>
+                      </details>
+                    )}
+                    {isSelected && edits && (
+                      <form className={styles.candidateEditor} onSubmit={(event) => {
+                        event.preventDefault();
+                        void saveCandidate();
+                      }}>
+                        <label>
+                          Title
+                          <input
+                            className={styles.promptInput}
+                            value={edits.title}
+                            onChange={(event) => updateCandidateEdits("title", event.target.value)}
+                            maxLength={200}
+                            disabled={saving}
+                            required
+                          />
+                        </label>
+                        <label>
+                          Guide
+                          <textarea
+                            className={styles.promptInput}
+                            value={edits.guide}
+                            onChange={(event) => updateCandidateEdits("guide", event.target.value)}
+                            maxLength={60000}
+                            rows={10}
+                            aria-describedby="candidate-edit-help"
+                            disabled={saving}
+                            required
+                          />
+                        </label>
+                        <p id="candidate-edit-help" className={styles.formNote}>
+                          Edit the tagline and activity descriptions. Keep the numbered stops, estimates, and stop details.
+                        </p>
+                        <div>
+                          <button type="submit" className={styles.primaryButton} disabled={saving}>
+                            {saving ? "FINDING COVER AND SAVING..." : "SAVE AS DRAFT"}
+                          </button>
+                        </div>
+                        {saveError && <p role="alert" className={styles.errorMessage}>{saveError}</p>}
+                      </form>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* GENERATED ITINERARY */}
         {result && (

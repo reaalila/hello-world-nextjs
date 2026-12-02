@@ -182,7 +182,7 @@ export async function POST(request: Request) {
       .from("sidequests")
       .update({
         is_published: true,
-        photo,
+        ...("photo" in body ? { photo } : {}),
       })
       .eq("id", sidequestId)
       .eq("user_id", user.id)
